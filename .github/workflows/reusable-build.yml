@@ -52,7 +52,7 @@ jobs:
 
       - name: Restore Libraries
         id: load-lib-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           key: ${{ inputs.cacheLibrariesPath }}
           fail-on-cache-miss: true
@@ -61,7 +61,7 @@ jobs:
 
       - name: Restore Build Cache
         id: load-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           key: ${{ inputs.cachePath }}
           path: |
@@ -92,7 +92,7 @@ jobs:
           zip -r ${{ env.PROJECT_NAME }}.ipa Payload
 
       - name: Upload Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: ${{ inputs.artifactName }}
           path: ${{ inputs.artifactPath }}
@@ -121,7 +121,7 @@ jobs:
             }
 
       - name: Save New Cache
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           key: ${{ inputs.cachePath }}
           path: |
