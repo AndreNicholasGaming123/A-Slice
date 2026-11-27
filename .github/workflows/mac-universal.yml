@@ -1,3 +1,6 @@
+
+name: macOS Universal Build
+
 on:
   workflow_call:
     inputs:
@@ -23,98 +26,229 @@ env:
 
 jobs:
   build:
-    name: Build
+    name: Build macOS Universal
     runs-on: macos-15
+
     permissions:
-      pull-requests: write
+      contents: read
+
     steps:
+      # -----------------------------------------------
+      # CHECKOUT
+      # -----------------------------------------------
+
       - name: Checkout
-        uses: actions/checkout@main
+        uses: actions/checkout@v4
+
+      # -----------------------------------------------
+      # HAXE
+      # -----------------------------------------------
 
       - name: Setup Haxe
         uses: krdlab/setup-haxe@master
         with:
           haxe-version: ${{ env.HAXE_VERSION }}
-      - name: Set XCode app
-        if: inputs.os == 'macos-15'
-        run: sudo xcode-select -s /Applications/Xcode_16.4.app
 
-      - name: Restore Libraries for compilation
+      # -----------------------------------------------
+      # XCODE
+      # -----------------------------------------------
+
+      - name: Set Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.4.app
+          xcodebuild -version
+          clang --version
+
+      # -----------------------------------------------
+      # LIBRARY CACHE
+      # -----------------------------------------------
+
+      - name: Restore Libraries
         id: load-lib-cache
-        uses: actions/cache@v3
+        uses: actions/cache@v4
         with:
-          # not caching the bin folder to prevent asset duplication and stuff like that
           key: ${{ inputs.cacheLibrariesPath }}
           fail-on-cache-miss: true
-          enableCrossOsArchive: true
           path: |
             .haxelib/
-          restore-keys: |
-            ${{ inputs.cacheLibrariesPath }}
-      - name: Restore existing build cache for faster compilation
+
+      # -----------------------------------------------
+      # BUILD CACHE
+      # -----------------------------------------------
+
+      - name: Restore Build Cache
         id: load-cache
-        uses: actions/cache@v3
+        uses: actions/cache@v4
         with:
-          # not caching the bin folder to prevent asset duplication and stuff like that
           key: ${{ inputs.cachePath }}
+          restore-keys: |
+            cache-build-${{ inputs.exportPath }}
           path: |
             export/release/${{ inputs.exportPath }}/haxe/
             export/release/${{ inputs.exportPath }}/obj/
-          restore-keys: |
-            cache-build-${{ inputs.exportPath }}
 
-      - name: Compile (ARM64)
+      # -----------------------------------------------
+      # PREPARE
+      # -----------------------------------------------
+
+      - name: Prepare Build
         run: |
+          set -euo pipefail
+
+          echo "Haxe version:"
+          haxe --version
+
+          echo "Lime version:"
+          haxelib run lime --version
+
+          echo "Cleaning old architecture binaries..."
+
+          rm -f pslice-arm pslice-x86
+          rm -f lime-arm.ndll lime-x86.ndll
+
+          mkdir -p export/release/macos/bin
+
+      # -----------------------------------------------
+      # ARM64 BUILD
+      # -----------------------------------------------
+
+      - name: Compile ARM64
+        run: |
+          set -euo pipefail
+
+          echo "Building Apple Silicon version..."
+
           haxelib run lime build mac -D HXCPP_ARM64
-          mv ./export/release/macos/bin/H-Slice+JS.app/Contents/MacOS/H-Slice+JS ./pslice-arm
-          mv ./export/release/macos/bin/H-Slice+JS.app/Contents/MacOS/lime.ndll ./lime-arm.ndll
 
-      - name: Compile (x86_64)
+          APP="./export/release/macos/bin/${PROJECT_NAME}.app/Contents/MacOS"
+
+          echo "Checking ARM64 output..."
+
+          find ./export/release/macos -type f -print
+
+          if [ ! -f "$APP/$PROJECT_NAME" ]; then
+            echo "ERROR: ARM64 executable missing."
+            exit 1
+          fi
+
+          if [ ! -f "$APP/lime.ndll" ]; then
+            echo "ERROR: ARM64 lime.ndll missing."
+            exit 1
+          fi
+
+          cp "$APP/$PROJECT_NAME" ./pslice-arm
+          cp "$APP/lime.ndll" ./lime-arm.ndll
+
+          echo "ARM64 architecture:"
+          lipo -info ./pslice-arm
+
+      # -----------------------------------------------
+      # X86_64 BUILD
+      # -----------------------------------------------
+
+      - name: Compile x86_64
         run: |
-          haxelib run lime build mac -64 -D HXCPP_M64 
-          mv ./export/release/macos/bin/H-Slice+JS.app/Contents/MacOS/H-Slice+JS ./pslice-x86
-          mv ./export/release/macos/bin/H-Slice+JS.app/Contents/MacOS/lime.ndll ./lime-x86.ndll
-      - name: Reflux because yes
+          set -euo pipefail
+
+          echo "Building Intel version..."
+
+          haxelib run lime build mac -64 -D HXCPP_M64
+
+          APP="./export/release/macos/bin/${PROJECT_NAME}.app/Contents/MacOS"
+
+          echo "Checking x86_64 output..."
+
+          find ./export/release/macos -type f -print
+
+          if [ ! -f "$APP/$PROJECT_NAME" ]; then
+            echo "ERROR: x86_64 executable missing."
+            exit 1
+          fi
+
+          if [ ! -f "$APP/lime.ndll" ]; then
+            echo "ERROR: x86_64 lime.ndll missing."
+            exit 1
+          fi
+
+          cp "$APP/$PROJECT_NAME" ./pslice-x86
+          cp "$APP/lime.ndll" ./lime-x86.ndll
+
+          echo "x86_64 architecture:"
+          lipo -info ./pslice-x86
+
+      # -----------------------------------------------
+      # UNIVERSAL BINARY
+      # -----------------------------------------------
+
+      - name: Create Universal Binary
         run: |
-          lipo -create -output ./export/release/macos/bin/H-Slice+JS.app/Contents/MacOS/H-Slice+JS ./pslice-x86 ./pslice-arm
-          lipo -create -output ./export/release/macos/bin/H-Slice+JS.app/Contents/MacOS/lime.ndll ./lime-x86.ndll ./lime-arm.ndll
-          
+          set -euo pipefail
+
+          APP="./export/release/macos/bin/${PROJECT_NAME}.app/Contents/MacOS"
+
+          echo "Creating universal executable..."
+
+          lipo -create \
+            ./pslice-arm \
+            ./pslice-x86 \
+            -output "$APP/$PROJECT_NAME"
+
+          echo "Creating universal Lime library..."
+
+          lipo -create \
+            ./lime-arm.ndll \
+            ./lime-x86.ndll \
+            -output "$APP/lime.ndll"
+
+          echo "Verifying architectures..."
+
+          lipo -info "$APP/$PROJECT_NAME"
+          lipo -info "$APP/lime.ndll"
+
+          rm -f pslice-arm pslice-x86
+          rm -f lime-arm.ndll lime-x86.ndll
+
+      # -----------------------------------------------
+      # VERIFY APP
+      # -----------------------------------------------
+
+      - name: Verify macOS Application
+        run: |
+          set -euo pipefail
+
+          APP="./export/release/macos/bin/${PROJECT_NAME}.app"
+
+          test -d "$APP"
+          test -f "$APP/Contents/Info.plist"
+          test -f "$APP/Contents/MacOS/$PROJECT_NAME"
+          test -f "$APP/Contents/MacOS/lime.ndll"
+
+          echo "Application bundle:"
+          ls -lah "$APP/Contents/MacOS/"
+
+          echo "Universal executable:"
+          lipo -info "$APP/Contents/MacOS/$PROJECT_NAME"
+
+      # -----------------------------------------------
+      # UPLOAD ARTIFACT
+      # -----------------------------------------------
+
       - name: Upload Artifact
-        uses: actions/upload-artifact@main
+        uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.artifactName }}
           path: ${{ inputs.artifactPath }}
-          if-no-files-found: error      
-      - name: Clearing already existing cache
-        uses: actions/github-script@v6
-        with:
-          script: |
-            try {
-              const caches = await github.rest.actions.getActionsCacheList({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-              });
-      
-              for (const cache of caches.data.actions_caches) {
-                if (cache.key === "${{ inputs.cachePath }}") {
-                  console.log('Clearing ' + cache.key + '...');
-                  await github.rest.actions.deleteActionsCacheById({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    cache_id: cache.id,
-                  });
-                  console.log("Cache cleared.");
-                }
-              }
-            } catch (error) {
-              console.error("Failed to clear cache:", error);
-            }
-      - name: Uploading new cache
-        uses: actions/cache@v3
+          if-no-files-found: error
+          compression-level: 6
+
+      # -----------------------------------------------
+      # UPDATE CACHE
+      # -----------------------------------------------
+
+      - name: Save Build Cache
+        uses: actions/cache/save@v4
         with:
           key: ${{ inputs.cachePath }}
           path: |
             export/release/${{ inputs.exportPath }}/haxe/
             export/release/${{ inputs.exportPath }}/obj/
-          restore-keys: |
-            ${{ inputs.cachePath }}
